@@ -215,8 +215,8 @@ class Service:
 
 
 def collect(service, old, clock=time.time):
-    """The new file, how many leagues are fresh in it and how many failed. A league that fails keeps what it had: `next` and `until` say when that is too old."""
-    leagues, fresh, failed = {}, 0, 0
+    """The new file, how many leagues are fresh in it, and the ones that failed. A league that fails keeps what it had: `next` and `until` say when that is too old."""
+    leagues, fresh, failed = {}, 0, []
     for key, number in LEAGUES.items():
         try:
             answer = service.league(number)
@@ -224,15 +224,24 @@ def collect(service, old, clock=time.time):
             fresh += made is not None
             print(f"{key}: {len(made['teams'])} teams, {len(made['steps'])} steps" if made else f"{key}: not begun")
         except Problem as problem:
-            made, failed = None, failed + 1
+            made = None
+            failed.append(key)
             print(f"{key}: {problem}")
         except Exception as error:
-            made, failed = None, failed + 1
+            made = None
+            failed.append(key)
             print(f"{key}: {type(error).__name__}")
         made = made or old.get(key)
         if made and made["until"] > clock():
             leagues[key] = made
     return {"made": int(clock()), "leagues": leagues}, fresh, failed
+
+
+def is_wrong(new, fresh, failed):
+    """Whether to fail the run, which sends a mail. One league can disagree with itself for a day. Several at once means the key or the service."""
+    # For one day only, so that a league nobody can mend does not send three mails a day for good.
+    stuck = [key for key in failed if 2 * DAY <= new["made"] - new["leagues"].get(key, new)["made"] < 3 * DAY]
+    return len(failed) >= 5 or not fresh or bool(stuck)
 
 
 def main():
@@ -249,9 +258,8 @@ def main():
     os.makedirs(os.path.dirname(FILE), exist_ok=True)
     with open(FILE, "w", encoding="utf-8") as file:
         json.dump(new, file, ensure_ascii=False, separators=(",", ":"))
-    print(f"{len(new['leagues'])} leagues in the file, {failed} failed")
-    # One league can disagree with itself for a day. Several at once means the key or the service.
-    sys.exit(1 if failed >= 5 or not fresh else 0)
+    print(f"{len(new['leagues'])} leagues in the file, {len(failed)} failed")
+    sys.exit(1 if is_wrong(new, fresh, failed) else 0)
 
 
 if __name__ == "__main__":

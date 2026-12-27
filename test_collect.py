@@ -112,7 +112,16 @@ class Collecting(unittest.TestCase):
         old = {"epl": {"until": NOW + 1}, "wsl": {"until": NOW - 1}, "gone": {"until": NOW + 1}}
         with contextlib.redirect_stdout(io.StringIO()):
             new, fresh, failed = collect.collect(Down(), old, lambda: NOW)
-        self.assertEqual((list(new["leagues"]), fresh, failed), (["epl"], 0, len(collect.LEAGUES)))
+        self.assertEqual((list(new["leagues"]), fresh, failed), (["epl"], 0, list(collect.LEAGUES)))
+
+    def test_when_a_run_fails(self):
+        def wrong(days, fresh=17, failed=("epl",)):
+            return collect.is_wrong({"made": NOW, "leagues": {"epl": {"made": NOW - int(days * DAY)}}}, fresh, list(failed))
+        self.assertEqual([wrong(days) for days in (0.3, 1.9, 2.1, 2.9, 3.1)], [False, False, True, True, False])
+        self.assertFalse(wrong(2.5, failed=()), "Between seasons")
+        self.assertFalse(wrong(0, failed=("wsl",)), "Never had one")
+        self.assertTrue(wrong(0, fresh=0, failed=()))
+        self.assertTrue(wrong(0, failed=list(collect.LEAGUES)[:5]))
 
     def test_the_key_is_never_printed(self):
         def fail(request, timeout):
