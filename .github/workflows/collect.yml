@@ -1,0 +1,41 @@
+name: Collect
+on:
+  schedule:
+    # Off the hour, when there are fewer delays. The first one has last night's results in Europe, the others what came late.
+    - cron: "37 2 * * *"
+    - cron: "23 6 * * *"
+    - cron: "41 12 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency: collect
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Get the code
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone -q --depth 1 "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" .
+      - run: python3 -m unittest -q
+      - id: collect
+        env:
+          TABLES_KEY: ${{ secrets.TABLES_KEY }}
+        run: python3 collect.py
+      - name: Save the file
+        if: success() || steps.collect.conclusion == 'failure'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add v1/tables.json
+          git diff --cached --quiet || git commit -qm "Update tables"
+          git push -q
+      # GitHub stops a schedule after 60 quiet days, and does not say whether the commits above count.
+      - name: Keep the schedule on
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/collect.yml/enable"
