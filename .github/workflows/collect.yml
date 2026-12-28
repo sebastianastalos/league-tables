@@ -25,12 +25,12 @@ jobs:
         env:
           TABLES_KEY: ${{ secrets.TABLES_KEY }}
         run: python3 collect.py
-      - name: Save the file
+      - name: Save the files
         if: success() || steps.collect.conclusion == 'failure'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add v1/tables.json
+          git add v1/tables.json v2/leagues.json
           git diff --cached --quiet || git commit -qm "Update tables"
           git push -q
       # GitHub stops a schedule after 60 quiet days, and does not say whether the commits above count.

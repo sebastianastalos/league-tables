@@ -1,7 +1,8 @@
-"""Collects football league tables into one file, v1/tables.json.
+"""Collects football league tables into v1/tables.json, and into v2/leagues.json with the European competitions and each team's last results.
 
 A table is given for every kick-off of the last few days, so that a reader can take the one from before a moment of its own, such as last midnight where
-it is. The service has only the newest table, so the results are added up here and have to agree with it.
+it is. The service has only the newest table, so the results are added up here and have to agree with it. It has none for the European competitions: there
+the fixtures have to be whole instead, and a wrong score at the service is a wrong score here.
 
 Everything printed is public. The key is in one of the addresses, so no address and no error text is ever printed.
 """
@@ -9,11 +10,15 @@ import datetime, json, os, sys, time, urllib.error, urllib.request
 
 HOST = "https://www.thesportsdb.com"
 FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "v1", "tables.json")
+NEWER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "v2", "leagues.json")
 # The American league is left out: its table is two conferences.
 LEAGUES = {
     "epl": 4328, "championship": 4329, "league1": 4396, "league2": 4397, "spfl": 4330, "wsl": 4849, "laliga": 4335, "laliga2": 4400, "seriea": 4332,
     "bundesliga": 4331, "bundesliga2": 4399, "ligue1": 4334, "ligue2": 4401, "eredivisie": 4337, "primeira": 4344, "superlig": 4339, "brasileirao": 4351, "saudi": 4668, "aleague": 4356,
 }
+# Only in the newer file. One table of 36 teams, from this many matches each, then knockout rounds that do not count.
+EUROPE = {"ucl": 4480, "uel": 4481, "uecl": 5071}
+PHASE, PHASE_TEAMS = {4480: 8, 4481: 8, 5071: 6}, 36
 # Teams level on points are split by the matches between them, once all of those are played. Everywhere else by goal difference.
 BY_MEETINGS = {4335, 4400, 4332, 4344, 4339, 4668}
 # These count wins before goal difference.
@@ -98,6 +103,55 @@ def meetings(points, games):
     return out
 
 
+def phase(schedule, league):
+    """A European league phase as a table to check against and its matches, both as the service would give them. Both empty before the fixtures are known.
+
+    Qualifying rounds are numbered from 1 too, but they are over by the end of August. Knockout rounds are 32, 16 and from 125.
+    """
+    rounds, rows = PHASE[league], []
+    for row in schedule:
+        year = whole((row.get("strSeason") or "")[:4], 2000, 2999)
+        if year and whole(row.get("intRound"), 1, rounds) and (row.get("strTimestamp") or "") >= f"{year}-09-01":
+            rows.append(row)
+    if not rows:
+        return [], []
+    if any(match(row) is None for row in rows):
+        raise Problem("a match cannot be read")
+    # One that was called off can be there a second time with its new date.
+    pair = lambda game: (game["home"], game["away"])
+    again = {pair(game) for game in map(match, rows) if not game["off"]}
+    rows = [row for row in rows if not match(row)["off"] or pair(match(row)) not in again]
+    games, teams = [match(row) for row in rows], {}
+    for row in rows:
+        for side in ("Home", "Away"):
+            teams[int(row[f"id{side}Team"])] = (row.get(f"str{side}Team"), row.get(f"str{side}TeamBadge"))
+    homes, aways = [game["home"] for game in games], [game["away"] for game in games]
+    # Nothing else can tell that a match is missing or does not belong.
+    if len(teams) != PHASE_TEAMS or len({frozenset(pair(game)) for game in games}) != len(games) or any(side.count(team) != rounds // 2 for side in (homes, aways) for team in teams):
+        raise Problem("the league phase is not whole")
+    records = {team: [0] * 5 for team in teams}
+    for game in games:
+        if game["goals"]:
+            count(records, game)
+    keys = ("intWin", "intDraw", "intLoss", "intGoalsFor", "intGoalsAgainst")
+    return [dict(zip(keys, records[team]), idTeam=team, strTeam=name, strBadge=badge, intRank=rank, intPoints=3 * records[team][0] + records[team][1])
+            for rank, (team, (name, badge)) in enumerate(sorted(teams.items()), 1)], rows
+
+
+def further(records, games, rounds):
+    """What splits teams level on points and goals in a European league phase, less being better. The last two rules, cards and the club coefficient, are not known here."""
+    away, opponents = {team: [0] * 5 for team in records}, {team: [] for team in records}
+    for game in games:
+        a, b = game["goals"]
+        add(away[game["away"]], b, a)
+        opponents[game["home"]].append(records[game["away"]])
+        opponents[game["away"]].append(records[game["home"]])
+    # Opponents count only once everything is played.
+    over = all(played(record) == rounds for record in records.values())
+    return {team: (-away[team][3], -records[team][0], -away[team][0], *((-sum(3 * r[0] + r[1] for r in opponents[team]), sum(r[4] - r[3] for r in opponents[team]), -sum(r[3] for r in opponents[team])) if over else ()))
+            for team in records}
+
+
 def table(published, matches, league, before, now):
     """Rows of (team, played, difference, points) in order, from the matches that started before a moment. None if they and the published table disagree.
 
@@ -138,10 +192,11 @@ def table(published, matches, league, before, now):
     after, places = SPLIT.get(league, (999, 0))
     halved = any(played(record) > after for record in records.values())
     met = meetings(points, games) if league in BY_MEETINGS else {}
+    rest = further(records, games, PHASE[league]) if league in PHASE else {}
 
     def order(row):
         own, other = records[row["team"]], met.get(row["team"], [0] * 5)
-        return (halved and row["rank"] > places, -points[row["team"]], -(3 * other[0] + other[1]), other[4] - other[3], -own[0] if league in BY_WINS else 0, own[4] - own[3], -own[3], row["name"])
+        return (halved and row["rank"] > places, -points[row["team"]], -(3 * other[0] + other[1]), other[4] - other[3], -own[0] if league in BY_WINS else 0, own[4] - own[3], -own[3], *rest.get(row["team"], ()), row["name"])
 
     return [(row["team"], played(records[row["team"]]), records[row["team"]][3] - records[row["team"]][4], points[row["team"]]) for row in sorted(published, key=order)]
 
@@ -181,6 +236,23 @@ def entry(standings, schedule, league, now):
     return {"made": now, "until": now + AHEAD, "teams": [[row["team"], row["name"], row["badge"]] for row in published], "steps": steps, "next": coming}
 
 
+def with_form(made, schedule):
+    """An entry with each team's last five results in every step's rows, such as "WWDLW", the newest last.
+
+    They are the matches the step's table is made of, so the two always stop at the same one.
+    """
+    games, steps = sorted((m for m in map(match, schedule) if m and m["goals"]), key=lambda m: (m["start"], m["id"])), []
+    for step in made["steps"]:
+        form = {team: "" for team, *_ in made["teams"]}
+        for game in games:
+            if game["start"] <= step["after"]:
+                a, b = game["goals"]
+                form[game["home"]] += "W" if a > b else "D" if a == b else "L"
+                form[game["away"]] += "L" if a > b else "D" if a == b else "W"
+        steps.append({**step, "rows": [[*row, form[made["teams"][row[0]][0]][-5:]] for row in step["rows"]]})
+    return {**made, "steps": steps}
+
+
 class Service:
     def __init__(self, key):
         if not key.isalnum() or not key.isascii():
@@ -211,16 +283,19 @@ class Service:
         if not (4 <= len(season) <= 9 and season.isascii() and season.replace("-", "").isdigit()):
             raise Problem("no season")
         schedule = self.ask(f"/api/v2/json/schedule/league/{number}/{season}", "schedule", header)
+        if number in PHASE:
+            return phase(schedule, number)
         return self.ask(f"/api/v1/json/{self.key}/lookuptable.php?l={number}&s={season}", "table"), schedule
 
 
 def collect(service, old, clock=time.time):
     """The new file, how many leagues are fresh in it, and the ones that failed. A league that fails keeps what it had: `next` and `until` say when that is too old."""
     leagues, fresh, failed = {}, 0, []
-    for key, number in LEAGUES.items():
+    for key, number in {**LEAGUES, **EUROPE}.items():
         try:
             answer = service.league(number)
             made = entry(*answer, number, int(clock()))
+            made = made and with_form(made, answer[1])
             fresh += made is not None
             print(f"{key}: {len(made['teams'])} teams, {len(made['steps'])} steps" if made else f"{key}: not begun")
         except Problem as problem:
@@ -244,20 +319,37 @@ def is_wrong(new, fresh, failed):
     return len(failed) >= 5 or not fresh or bool(stuck)
 
 
-def main():
+def tables(new):
+    """What the older file has always had. Installed apps refuse a row with anything more in it."""
+    def plain(made):
+        return {**made, "steps": [{**step, "rows": [row[:4] for row in step["rows"]]} for step in made["steps"]]}
+    return {**new, "leagues": {key: plain(made) for key, made in new["leagues"].items() if key in LEAGUES}}
+
+
+def read(path):
     try:
-        with open(FILE, encoding="utf-8") as file:
-            old = json.load(file)["leagues"]
+        with open(path, encoding="utf-8") as file:
+            return json.load(file)["leagues"]
     except (OSError, ValueError, KeyError):
-        old = {}
+        return {}
+
+
+def write(path, content):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(content, file, ensure_ascii=False, separators=(",", ":"))
+
+
+def main():
+    # The first run finds only the older file.
+    old = read(NEWER) or read(FILE)
     try:
         service = Service(os.environ.get("TABLES_KEY", "").strip())
     except Problem as problem:
         sys.exit(str(problem))
     new, fresh, failed = collect(service, old)
-    os.makedirs(os.path.dirname(FILE), exist_ok=True)
-    with open(FILE, "w", encoding="utf-8") as file:
-        json.dump(new, file, ensure_ascii=False, separators=(",", ":"))
+    write(FILE, tables(new))
+    write(NEWER, new)
     print(f"{len(new['leagues'])} leagues in the file, {len(failed)} failed")
     sys.exit(1 if is_wrong(new, fresh, failed) else 0)
 
